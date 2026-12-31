@@ -341,8 +341,16 @@ function initPage() {
         return value === null || value === undefined ? 0 : String(value).split('\n').length - 1;
     }
 
-    function rowLines(row) {
-        return { line: row.__line, lineCount: row.__lineCount };
+    // Everything the extension needs to be sure it found the right row.
+    function describeRow(row) {
+        var values = [];
+        for (var i = 0; i < row.__fieldCount; i++) values.push(row[indexToBinding(i)]);
+        return { line: row.__line, lineCount: row.__lineCount, values: values };
+    }
+
+    function indexToBinding(n) {
+        return n < 26 ? String.fromCharCode(65 + n)
+            : String.fromCharCode(64 + Math.floor(n / 26)) + String.fromCharCode(65 + n % 26);
     }
 
     // Moves the rows below an edited row when its number of lines changed.
@@ -490,21 +498,35 @@ function initPage() {
             if (!options.customEditor) return;
             var field = params.column.getColId();
             var row = params.data;
+            // The row was deleted or replaced while its editor was open.
+            if (sourceData.indexOf(row) < 0) return;
             var newVal = params.newValue !== undefined && params.newValue !== null
                 ? String(params.newValue) : '';
+            var column = bindingToIndex(field), before = describeRow(row);
+            if (column < before.values.length) before.values[column] = params.oldValue;
             vscode.postMessage({
-                editCell: true, row: rowLines(row), column: bindingToIndex(field), value: newVal,
-                oldValue: params.oldValue, separator: activeSeparator, documentLines: documentLines
+                editCell: true, row: before, column: column, value: newVal,
+                separator: activeSeparator, documentLines: documentLines
             });
+            // Editing past the end of a short row fills in the fields before it.
+            for (; row.__fieldCount <= column; row.__fieldCount++) {
+                var added = indexToBinding(row.__fieldCount);
+                if (row[added] === undefined || row[added] === null) row[added] = '';
+            }
             shiftRowsAfter(row, newlines(newVal) - newlines(params.oldValue));
             preserveState();
         },
         onCellKeyDown: options.customEditor ? function(params) {
             if (params.event.key !== 'Delete') return;
             if (gridApi.getEditingCells().length > 0) return;
-            var selected = gridApi.getSelectedRows();
+            // Rows hidden by a filter stay selected, but must not be deleted unseen.
+            var selected = gridApi.getSelectedNodes().filter(function(node) { return node.displayed; })
+                .map(function(node) { return node.data; });
             if (selected.length === 0) return;
-            vscode.postMessage({ deleteRows: true, rows: selected.map(rowLines), documentLines: documentLines });
+            vscode.postMessage({
+                deleteRows: true, rows: selected.map(describeRow),
+                separator: activeSeparator, documentLines: documentLines
+            });
             removeRows(selected);
             gridApi.setGridOption('rowData', sourceData);
             preserveState();
@@ -632,12 +654,12 @@ function parseContent(text) {
         }
         // The empty text after the final line break is not a row.
         if (r === records.length - 1 && fields.length === 1 && fields[0].raw === '') return;
-        var obj = { __line: record.line, __lineCount: record.lineCount };
+        var obj = { __line: record.line, __lineCount: record.lineCount, __fieldCount: fields.length };
         fields.forEach(function(field, j) {
             var value = field.text;
             if (formatAlways || (formatUnquoted && !field.quoted)) {
-                var num = value.length ? Number(value) : NaN;
-                if (!isNaN(num)) value = num;
+                var num = value.length && value.indexOf('\n') < 0 ? Number(value) : NaN;
+                if (isFinite(num)) value = num;
             }
             obj[getBinding(j)] = value;
         });
@@ -813,7 +835,9 @@ function copyRowsToClipboard() {
     var lines = rows.map(function(row) {
         return cols.map(function(col) {
             var v = row[col.getColId()];
-            return v !== null && v !== undefined ? String(v) : '';
+            var text = v !== null && v !== undefined ? String(v) : '';
+            // Spreadsheets need quotes to keep a tab or line break inside one cell.
+            return /[\t\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
         }).join('\t');
     });
 
@@ -835,6 +859,12 @@ function handleEvents() {
     window.addEventListener("message", function(event) {
         if (event.data.refresh) {
             clearTimeout(_hideTimer);
+            // Rows are about to be replaced. Close an open editor without saving:
+            // its row may no longer be where it was.
+            if (gridApi && gridApi.getEditingCells().length > 0) {
+                gridApi.stopEditing(true);
+                sendMessage({ error: "This file changed while you were editing a cell, so that edit was not saved." });
+            }
             var content = parseContent(event.data.content);
             sourceData = content.data;
             documentLines = content.lines;

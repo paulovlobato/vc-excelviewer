@@ -153,14 +153,13 @@
 
     // Replaces one field in the text of one record, leaving every other
     // character as it was. Returns { text } or { error }.
-    // `expected` is what the grid showed before the edit; if the document says
-    // otherwise, the row has moved and nothing may be written.
+    // `expected` is every value the grid showed in this row before the edit; if
+    // the document says otherwise, this is another row and nothing is written.
     function replaceField(record, column, value, expected, options) {
         var matcher = createMatcher(options.separator), quote = options.quoteMark;
         var result = readRecord(record, 0, matcher, quote, {});
-        if (result.end !== record.length) return { error: 'moved' };
+        if (!sameFields(record, result, expected, quote)) return { error: 'moved' };
         var field = result.fields[column], raw = field ? record.slice(field.start, field.end) : '';
-        if (!sameValue(unquote(raw, quote), expected)) return { error: 'moved' };
         var encoded = encode(value, matcher, quote, isQuoted(raw, quote));
         if (encoded === null) return { error: 'unwritable' };
         var text;
@@ -184,6 +183,19 @@
         return { text: text };
     }
 
+    // Whether the text of one record holds exactly these values.
+    function sameRecord(record, expected, options) {
+        var result = readRecord(record, 0, createMatcher(options.separator), options.quoteMark, {});
+        return sameFields(record, result, expected, options.quoteMark);
+    }
+
+    function sameFields(record, result, expected, quote) {
+        return result.end === record.length && result.fields.length === expected.length &&
+            result.fields.every(function(field, i) {
+                return sameValue(unquote(record.slice(field.start, field.end), quote), expected[i]);
+            });
+    }
+
     function sameValue(text, expected) {
         if (expected === null || expected === undefined) return text === '';
         if (typeof expected === 'number') return Number(text) === expected;
@@ -195,5 +207,5 @@
         return separator[0] === '[' || separator[0] === '\\' ? separator[1] : separator;
     }
 
-    return { parse: parse, replaceField: replaceField };
+    return { parse: parse, replaceField: replaceField, sameRecord: sameRecord };
 });

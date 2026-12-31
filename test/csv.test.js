@@ -60,7 +60,12 @@ describe('reading CSV', function() {
 
 describe('writing a CSV cell', function() {
     const o = { separator: ',', quoteMark: '"' };
-    const write = (record, col, value, old, opt = o) => CsvText.replaceField(record, col, value, old, opt);
+    // `old` is what the grid shows in that column; the rest of the row matches.
+    const write = (record, col, value, old, opt = o) => {
+        const shown = CsvText.parse(record, opt)[0].fields.map(f => f.text);
+        if (col < shown.length) shown[col] = old;
+        return CsvText.replaceField(record, col, value, shown, opt);
+    };
 
     test('quotes and separators survive', function() {
         expect(write('1,abc,z', 1, '5" pipe, steel', 'abc').text).toBe('1,"5"" pipe, steel",z');
@@ -78,6 +83,8 @@ describe('writing a CSV cell', function() {
     test('refuses when the document no longer matches the grid', function() {
         expect(write('1,abc', 1, 'x', 'something else').error).toBe('moved');
         expect(write('1,abc\n2,def', 1, 'x', 'abc').error).toBe('moved');
+        // The edited cell matches, but it is another row.
+        expect(CsvText.replaceField('1,no', 1, 'yes', ['2', 'no'], o).error).toBe('moved');
     });
     test('refuses a value that cannot be stored without quotes', function() {
         expect(write('1,abc', 1, 'x,y', 'abc', { separator: ',', quoteMark: '' }).error).toBe('unwritable');
@@ -105,7 +112,7 @@ describe('writing a CSV cell', function() {
                 const expected = ['q', 'q', 'q', 'q'];
                 for (let e = 0; e < 4; e++) {
                     const col = random(4), value = word();
-                    const result = CsvText.replaceField(record, col, value, expected[col], options);
+                    const result = CsvText.replaceField(record, col, value, expected, options);
                     expect(result.error).toBeUndefined();
                     record = result.text;
                     expected[col] = value;

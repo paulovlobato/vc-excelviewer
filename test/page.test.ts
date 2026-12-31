@@ -1,13 +1,9 @@
-import { test, expect, mock } from "bun:test";
-
-const settings = { get: (name: string) => ({ separator: ',', quoteMark: '"' } as any)[name] };
-mock.module('vscode', () => ({
-    window: {}, ViewColumn: {}, WorkspaceEdit: class { }, Range: class { }, Position: class { }, EndOfLine: { CRLF: 2 }, Uri: {},
-    workspace: { getConfiguration: () => settings, textDocuments: [] }
-}));
+import { test, expect } from "bun:test";
+import { host } from "./vscode";
 
 test('text saved from a file cannot end the page script', async function() {
     const { URI } = await import('vscode-uri');
+    host.settings = { separator: ',', quoteMark: '"' };
     const uri = URI.file('/a.csv');
     const saved = { filterModel: { A: { checkedValues: ['</script><script>alert(1)</script>'] } } };
     const context = { extensionUri: URI.file('/ext'), workspaceState: { get: () => saved, update() { } } } as any;

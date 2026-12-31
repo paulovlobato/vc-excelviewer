@@ -2,13 +2,18 @@
 import { window, workspace, WebviewPanel, ExtensionContext, ViewColumn, WorkspaceEdit, Range, TextDocument, EndOfLine } from 'vscode';
 import { URI } from 'vscode-uri';
 import BaseDocumentView from './baseDocumentView';
-import { replaceField } from '../out/csv-text';
+import { replaceField, sameRecord, CsvValue } from '../out/csv-text';
 
-// Position of a row in the document. A row covers several lines when a quoted
-// value contains line breaks.
+// A block of whole rows. A row covers several lines when a quoted value
+// contains line breaks.
 interface RowLines {
     line: number;
     lineCount: number;
+}
+
+// A row as the grid shows it, to check against the document before changing it.
+interface GridRow extends RowLines {
+    values: CsvValue[];
 }
 
 export default class CsvDocumentView extends BaseDocumentView {
@@ -94,7 +99,7 @@ export default class CsvDocumentView extends BaseDocumentView {
                 this.enqueue(() => this.editCell(e));
             }
             else if (e.deleteRows) {
-                this.enqueue(() => this.deleteRows(e.rows, e.documentLines));
+                this.enqueue(() => this.deleteRows(e));
             }
         }, this, this._disposables);
     }
@@ -115,10 +120,9 @@ export default class CsvDocumentView extends BaseDocumentView {
         if (document.lineCount !== e.documentLines) {
             return moved;
         }
-        let row = <RowLines>e.row;
-        let range = new Range(row.line, 0, row.line, 0).union(document.lineAt(row.line + row.lineCount - 1).range);
+        let range = this.rowRange(e.row);
         let value = String(e.value).replace(/\r?\n/g, this.endOfLine());
-        let result = replaceField(document.getText(range), e.column, value, e.oldValue, {
+        let result = replaceField(document.getText(range), e.column, value, e.row.values, {
             separator: e.separator,
             quoteMark: this.getOptions().quoteMark
         });
@@ -133,9 +137,16 @@ export default class CsvDocumentView extends BaseDocumentView {
         return this.apply(edit);
     }
 
-    private async deleteRows(rows: RowLines[], documentLines: number): Promise<string | undefined> {
+    private rowRange(row: RowLines): Range {
+        return new Range(row.line, 0, row.line, 0).union(this._document.lineAt(row.line + row.lineCount - 1).range);
+    }
+
+    private async deleteRows(e: any): Promise<string | undefined> {
         let document = this._document;
-        if (document.lineCount !== documentLines) {
+        let rows = <GridRow[]>e.rows;
+        let options = { separator: e.separator, quoteMark: this.getOptions().quoteMark };
+        if (document.lineCount !== e.documentLines ||
+            !rows.every(row => sameRecord(document.getText(this.rowRange(row)), row.values, options))) {
             return "This file changed since it was displayed, so no rows were deleted. The view has been refreshed.";
         }
         // Merge neighboring rows so that the deleted ranges never touch.
