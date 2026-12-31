@@ -3,8 +3,7 @@ var gridApi;
 var vsCodeApi;          // single instance — acquireVsCodeApi() can only be called once
 var workbook = null;
 var currentSheetIndex = 0;
-var undoStack = [];
-var redoStack = [];
+var MAX_DATE = 2958466;
 
 function capColumnWidths(api, maxColumnWidth) {
     var maxW = maxColumnWidth != null ? maxColumnWidth : 300;
@@ -38,9 +37,43 @@ function isNumericColumn(values) {
     });
 }
 
-function sheetToGridData(ws) {
+// Excel stores dates as serial numbers (46023 is 2026-01-01). Show them in ISO
+// form, which is unambiguous across locales and also sorts and filters correctly.
+function formatDateCell(cell, date1904) {
+    var opts = { date1904: date1904 };
+    // Elapsed-time formats such as [h]:mm are durations, not points in time.
+    if (/\[(h+|m+|s+)\]/i.test(cell.z)) return cell.w !== undefined ? cell.w : XLSX.SSF.format(cell.z, cell.v, opts);
+    // Whole seconds only: the formatter shows 09:09:59.7 as 09:09:00.
+    var value = Math.round(cell.v * 86400) / 86400;
+    // Past 9999-12-31, the last date Excel has. Keep the number visible.
+    if (value >= (date1904 ? MAX_DATE - 1462 : MAX_DATE)) return cell.v;
+    // Ignore quoted text, escapes, and brackets such as [Red] or [$-de-DE].
+    var format = cell.z.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, '');
+    var timeOnly = /[hs]/i.test(format) && !/[yd]|mmm/i.test(format);
+    if (timeOnly) return XLSX.SSF.format('hh:mm:ss', value - Math.floor(value), opts);
+    return XLSX.SSF.format(value === Math.floor(value) ? 'yyyy-mm-dd' : 'yyyy-mm-dd hh:mm:ss', value, opts);
+}
+
+function sheetToRows(ws, date1904) {
+    var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: true });
+    if (!ws['!ref']) return aoa;
+    var start = XLSX.utils.decode_range(ws['!ref']).s;
+    aoa.forEach(function(row, r) {
+        for (var c = 0; c < row.length; c++) {
+            var cell = ws[XLSX.utils.encode_cell({ r: start.r + r, c: start.c + c })];
+            if (cell && cell.t === 'e') {
+                row[c] = cell.w || XLSX.utils.format_cell(cell);
+            } else if (cell && cell.t === 'n' && typeof cell.z === 'string' && cell.v >= 0 && XLSX.SSF.is_date(cell.z)) {
+                row[c] = formatDateCell(cell, date1904);
+            }
+        }
+    });
+    return aoa;
+}
+
+function sheetToGridData(ws, date1904) {
     if (!ws) return { colDefs: [], rowData: [] };
-    var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+    var aoa = sheetToRows(ws, date1904);
     if (!aoa || aoa.length === 0) return { colDefs: [], rowData: [] };
 
     var colCount = 0;
@@ -63,7 +96,6 @@ function sheetToGridData(ws) {
             sortable: true,
             filter: true,
             resizable: true,
-            editable: true,
             minWidth: 40,
             suppressMovable: false
         };
@@ -77,63 +109,22 @@ function sheetToGridData(ws) {
     return { colDefs: colDefs, rowData: rowData };
 }
 
-function gridDataToSheet() {
-    if (!gridApi) return null;
-    var colDefs = gridApi.getColumnDefs().filter(function(c) { return c.field && !c.field.startsWith('__'); });
-    var aoa = [];
-    gridApi.forEachNode(function(node) {
-        var row = colDefs.map(function(c) {
-            var val = node.data[c.field];
-            return val !== undefined ? val : '';
-        });
-        aoa.push(row);
-    });
-    return XLSX.utils.aoa_to_sheet(aoa);
-}
-
-function saveCurrentSheetToWorkbook() {
-    if (!workbook || !gridApi) return;
-    var sheetName = workbook.SheetNames[currentSheetIndex];
-    if (!sheetName) return;
-    var ws = gridDataToSheet();
-    if (ws) workbook.Sheets[sheetName] = ws;
-}
-
-function snapshotWorkbook() {
-    if (!workbook) return null;
-    var snapshot = { sheetIndex: currentSheetIndex, sheets: {} };
-    workbook.SheetNames.forEach(function(name) {
-        var ws = workbook.Sheets[name];
-        snapshot.sheets[name] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-    });
-    return snapshot;
-}
-
-function applySnapshot(snapshot) {
-    if (!snapshot || !workbook) return;
-    workbook.SheetNames.forEach(function(name) {
-        if (snapshot.sheets[name]) {
-            workbook.Sheets[name] = XLSX.utils.aoa_to_sheet(snapshot.sheets[name]);
-        }
-    });
-    loadSheet(snapshot.sheetIndex);
-}
-
 function loadSheet(index) {
     if (!workbook) return;
     currentSheetIndex = index;
     var sheetName = workbook.SheetNames[index];
     if (!sheetName) return;
     var ws = workbook.Sheets[sheetName];
-    var result = sheetToGridData(ws);
+    var props = workbook.Workbook && workbook.Workbook.WBProps;
+    var result = sheetToGridData(ws, !!(props && props.date1904));
 
     if (gridApi) {
         gridApi.destroy();
         gridApi = null;
     }
 
-    var options = getOptions();
     var container = document.getElementById('sheet');
+    container.textContent = '';
     gridApi = agGrid.createGrid(container, {
         columnDefs: result.colDefs,
         rowData: result.rowData,
@@ -141,27 +132,15 @@ function loadSheet(index) {
             sortable: true,
             filter: true,
             resizable: true,
-            editable: options.customEditor,
+            editable: false,
             minWidth: 40
         },
         rowHeight: 28,
         multiSortKey: 'shift',
         suppressScrollOnNewData: true,
-        stopEditingWhenCellsLoseFocus: true,
-        onCellValueChanged: function() {
-            if (!options.customEditor) return;
-            vsCodeApi.postMessage({ changed: true, reason: "Cell Edited" });
-            doPreserveState();
-        },
-        onCellEditingStarted: function() {
-            saveCurrentSheetToWorkbook();
-            var snap = snapshotWorkbook();
-            if (snap) {
-                undoStack.push(snap);
-                if (undoStack.length > 50) undoStack.shift();
-                redoStack = [];
-            }
-        },
+        // Cells are read-only, so let people select and copy their text directly.
+        enableCellTextSelection: true,
+        ensureDomOrder: true,
         onColumnResized: function(e) { if (e.finished) doPreserveState(); },
         onSortChanged: function() { doPreserveState(); },
         onFilterChanged: function() { doPreserveState(); },
@@ -169,7 +148,7 @@ function loadSheet(index) {
 
     updateTabs();
     setTimeout(function() {
-        if (result.colDefs.length > 0) {
+        if (gridApi && result.colDefs.length > 0) {
             gridApi.autoSizeAllColumns();
             capColumnWidths(gridApi, getOptions().maxColumnWidth);
         }
@@ -187,7 +166,6 @@ function updateTabs() {
         tab.className = 'sheet-tab' + (i === currentSheetIndex ? ' active' : '');
         tab.addEventListener('click', function() {
             if (i === currentSheetIndex) return;
-            saveCurrentSheetToWorkbook();
             loadSheet(i);
         });
         tabBar.appendChild(tab);
@@ -216,12 +194,6 @@ function initPage() {
     sendMessage = vsCodeApi.postMessage.bind(vsCodeApi);
 
     vsCodeApi.postMessage({ refresh: true });
-
-    var options = getOptions();
-    var container = document.getElementById('sheet');
-    container.addEventListener('contextmenu', function(e) {
-        if (!options.customEditor) { e.preventDefault(); e.stopPropagation(); }
-    }, true);
 }
 
 function resizeSheet() {
@@ -237,14 +209,39 @@ function resizeSheet() {
     }
 }
 
+// Damaged and password-protected files cannot be read. Say so instead of
+// leaving the view blank.
+function showReadError(error) {
+    workbook = null;
+    if (gridApi) {
+        gridApi.destroy();
+        gridApi = null;
+    }
+    var locked = /password|ECMA-376 Encrypted/i.test(String(error && error.message));
+    var message = document.createElement('p');
+    message.id = 'read-error';
+    message.style.padding = '16px';
+    message.textContent = locked
+        ? 'This workbook is password-protected. Remove the password in Excel to view it here.'
+        : 'This file could not be read as an Excel workbook. It may be damaged. Nothing in the file was changed.';
+    var container = document.getElementById('sheet');
+    container.textContent = '';
+    container.appendChild(message);
+    var tabs = document.getElementById('sheet-tabs');
+    if (tabs) tabs.textContent = '';
+}
+
 function handleEvents() {
     window.addEventListener("message", function(event) {
         // vsCodeApi is set by initPage() which runs before any messages arrive
         if (event.data.refresh) {
             var data = event.data.content.data || event.data.content;
-            workbook = XLSX.read(new Uint8Array(data), { type: 'array', cellFormula: false, cellHTML: false });
-            undoStack = [];
-            redoStack = [];
+            try {
+                workbook = XLSX.read(new Uint8Array(data), { type: 'array', cellFormula: false, cellHTML: false, cellNF: true });
+            } catch (e) {
+                showReadError(e);
+                return;
+            }
             currentSheetIndex = 0;
 
             var json = vsCodeApi.getState() || getOptions().state;
@@ -255,29 +252,6 @@ function handleEvents() {
 
             loadSheet(currentSheetIndex);
             resizeSheet();
-        }
-        else if (event.data.type === "getData") {
-            saveCurrentSheetToWorkbook();
-            var bytes = XLSX.write(workbook, { type: 'array', bookType: 'xlsx' });
-            sendMessage({ response: true, requestId: event.data.requestId, body: new Uint8Array(bytes) });
-        }
-        else if (event.data.undo) {
-            if (undoStack.length > 0) {
-                saveCurrentSheetToWorkbook();
-                var fwd = snapshotWorkbook();
-                if (fwd) { redoStack.push(fwd); if (redoStack.length > 50) redoStack.shift(); }
-                applySnapshot(undoStack.pop());
-                vsCodeApi.postMessage({ changed: true, reason: "Undo" });
-            }
-        }
-        else if (event.data.redo) {
-            if (redoStack.length > 0) {
-                saveCurrentSheetToWorkbook();
-                var bck = snapshotWorkbook();
-                if (bck) { undoStack.push(bck); if (undoStack.length > 50) undoStack.shift(); }
-                applySnapshot(redoStack.pop());
-                vsCodeApi.postMessage({ changed: true, reason: "Redo" });
-            }
         }
     });
 }

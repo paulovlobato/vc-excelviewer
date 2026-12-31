@@ -28,6 +28,8 @@ For plain text files with a non-standard extension, open the file in an editor a
 ### Excel files
 Open any `.xlsx` or `.xlsm` file. The custom editor opens automatically. Use the sheet tabs at the bottom to switch between sheets.
 
+Excel files are read-only, so viewing a workbook can never change its formulas or formatting. Dates are shown as `YYYY-MM-DD`.
+
 ## Configuration
 
 | Setting | Default | Description |

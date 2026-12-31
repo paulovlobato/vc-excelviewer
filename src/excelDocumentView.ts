@@ -2,7 +2,6 @@
 import { window, workspace, WebviewPanel, ExtensionContext, ViewColumn } from 'vscode';
 import { URI } from 'vscode-uri';
 import BaseDocumentView from './baseDocumentView';
-import { ExcelDocument } from './excelEditor';
 
 export default class ExcelDocumentView extends BaseDocumentView {
 
@@ -27,24 +26,12 @@ export default class ExcelDocumentView extends BaseDocumentView {
         let csvConfig = workspace.getConfiguration('csv-preview');
 
         return {
-            customEditor: this.hasCustomEditor,
             uri: this.uri.toString(),
             previewUri: this.previewUri.toString(),
             state: this.state,
             showInfo: <boolean>viewerConfig.get("showInfo"),
             maxColumnWidth: <number>csvConfig.get("maxColumnWidth")
         };
-    }
-
-    private _document: ExcelDocument;
-
-    public enableEditing(document: ExcelDocument) {
-        this._document = document;
-        this.webview.onDidReceiveMessage((e) => {
-            if (e.changed) {
-                this._document.change(e.reason);
-            }
-        }, this, this._disposables);
     }
 
     refresh(): void {
@@ -55,22 +42,10 @@ export default class ExcelDocumentView extends BaseDocumentView {
                 content: buffer
             })
         }, reason => {
-            window.showInformationMessage(reason);
+            window.showErrorMessage(reason && reason.message ? reason.message : String(reason));
         });
     }
 
-    undo(): void {
-        this.webview.postMessage({
-            undo: true
-        });
-    }
-
-    redo(): void {
-        this.webview.postMessage({
-            redo: true
-        });
-    }
-    
 	getHtml(ignoreState: boolean = false): string {
 		return `
         <!DOCTYPE html>
@@ -95,7 +70,7 @@ export default class ExcelDocumentView extends BaseDocumentView {
                 return ${ignoreState};
             }
             function getOptions() {
-                return ${JSON.stringify(this.getOptions())};
+                return ${this.embedJson(this.getOptions())};
             }
             resizeSheet();  // set container height BEFORE AG Grid initializes
             handleEvents();

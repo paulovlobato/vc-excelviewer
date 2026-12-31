@@ -1,21 +1,13 @@
 // test/numeric-sort.test.js
 import { test, expect, describe } from "bun:test";
 
-// Copy of the function under test (same code that will go in csv.js / excel.js).
-// out/csv.js and out/excel.js are browser webview files with no exports — they
-// cannot be imported as modules, so the function is duplicated here intentionally.
-function isNumericColumn(values) {
-    var nonEmpty = values.filter(function(v) {
-        return v !== null && v !== undefined && v !== '';
-    });
-    if (nonEmpty.length === 0) return false;
-    return nonEmpty.every(function(v) {
-        return typeof v === 'number' ||
-               (typeof v === 'string' && v.trim() !== '' && isFinite(Number(v)));
-    });
-}
+import { loadWebviewScript } from "./webview";
 
-describe('isNumericColumn', function() {
+// Runs the shipped out/*.js files, not copies of them.
+for (const file of ['csv.js', 'excel.js']) {
+const { isNumericColumn } = loadWebviewScript(file);
+
+describe('isNumericColumn in ' + file, function() {
     test('all integer strings → true', function() {
         expect(isNumericColumn(['1', '2', '10', '100'])).toBe(true);
     });
@@ -88,3 +80,4 @@ describe('numeric sort comparator', function() {
         expect(data).toEqual(['1', '2', '10', '20']);
     });
 });
+}
