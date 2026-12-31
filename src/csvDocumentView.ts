@@ -1,12 +1,19 @@
 'use strict';
-import { window, workspace, WebviewPanel, ExtensionContext, ViewColumn, WorkspaceEdit, Range, TextDocument, Position, EndOfLine } from 'vscode';
+import { window, workspace, WebviewPanel, ExtensionContext, ViewColumn, WorkspaceEdit, Range, TextDocument, EndOfLine } from 'vscode';
 import { URI } from 'vscode-uri';
 import BaseDocumentView from './baseDocumentView';
-import { documentViewManager } from './documentViewManager';
+import { replaceField, sameRecord, CsvValue } from '../out/csv-text';
 
-class RowRange {
-    public start: number;
-    public end: number;
+// A block of whole rows. A row covers several lines when a quoted value
+// contains line breaks.
+interface RowLines {
+    line: number;
+    lineCount: number;
+}
+
+// A row as the grid shows it, to check against the document before changing it.
+interface GridRow extends RowLines {
+    values: CsvValue[];
 }
 
 export default class CsvDocumentView extends BaseDocumentView {
@@ -28,7 +35,6 @@ export default class CsvDocumentView extends BaseDocumentView {
     }
 
     public languageId: string;
-    private separator: string;
 
 	public getOptions(): any {
         let self = this;
@@ -59,9 +65,6 @@ export default class CsvDocumentView extends BaseDocumentView {
         } else if (lang === 'csv (pipe)') {
             sep = "\\|";
         }
-        if (this.separator) {
-            sep = this.separator;
-        }
         return {
             separator: sep,
             languageId: lang,
@@ -85,137 +88,107 @@ export default class CsvDocumentView extends BaseDocumentView {
         };
 	}
 
-    private _wsEdit: WorkspaceEdit;
     private _document: TextDocument;
-    private _currentRange: Range;
-    private _currentRow: string[];
+    private _applying: boolean = false;
+    private _pending: Promise<void> = Promise.resolve();
 
-    private editRow(row: RowRange) {
-        let options = this.getOptions();
-        let sep = options.separator;
-        let quote = options.quoteMark;
-        let offset = options.hasHeaders ? 1 : 0;
-        if (this.separator) offset++;
-
-        this._currentRange = new Range(row.start + offset, 0, row.end + offset, 0);
-        let line = this._document.getText(this._currentRange);
-        let eol = this.endOfLine();
-
-        if (line.endsWith(eol)) {
-            line = line.substring(0, line.length - eol.length);
-        }
-
-        // http://markmintoff.com/2013/03/regex-split-by-comma-not-surrounded-by-quotes/
-        let regexItems = new RegExp(`${sep}(?=(?:[^${quote}]*${quote}[^${quote}]*${quote})*[^${quote}]*$)`);
-        this._currentRow = line.split(new RegExp(regexItems));
+    public enableEditing(document: TextDocument) {
+        this._document = document;
+        this.webview.onDidReceiveMessage((e) => {
+            if (e.editCell) {
+                this.enqueue(() => this.editCell(e));
+            }
+            else if (e.deleteRows) {
+                this.enqueue(() => this.deleteRows(e));
+            }
+        }, this, this._disposables);
     }
 
-    private setCellValue(row: RowRange, col: number, value: string) {
-        let options = this.getOptions();
-        let sep = options.separator;
-        let quote = options.quoteMark;
-
-        if (!this._currentRow) {
-            this.editRow(row);
-        }
-
-        let regexSeparator = new RegExp(sep);
-        let mustQuote = regexSeparator.exec(value) || value.includes("\n");
-
-        if (!mustQuote) {
-            let regexQuote = new RegExp(`^${quote}([\\S\\s]*)${quote}$`);
-            let oldValue = this._currentRow[col];
-            mustQuote = regexQuote.exec(oldValue); 
-        }
-
-        this._currentRow[col] = mustQuote ? `${quote}${value}${quote}` : value;
+    // Edits run one at a time, so each one sees the result of the one before.
+    private enqueue(edit: () => Promise<string | undefined>) {
+        this._pending = this._pending.then(edit).catch(e => `The change could not be saved: ${e && e.message || e}`).then(problem => {
+            if (problem) {
+                window.showWarningMessage(problem);
+                this.refresh();
+            }
+        });
     }
 
-    private deleteRows(rows: RowRange[]) {
-        let options = this.getOptions();
-        let offset = options.hasHeaders ? 1 : 0;
-        if (this.separator) offset++;
-        
-        rows.forEach((row: RowRange) => {
-            let lineRange = new Range(row.start + offset, 0, row.end + offset, 0);
-            this._wsEdit.delete(this.uri, lineRange);
-        }, this);
+    private async editCell(e: any): Promise<string | undefined> {
+        const moved = "This file changed since it was displayed, so the edit was not applied. The view has been refreshed.";
+        let document = this._document;
+        if (document.lineCount !== e.documentLines) {
+            return moved;
+        }
+        let range = this.rowRange(e.row);
+        let value = String(e.value).replace(/\r?\n/g, this.endOfLine());
+        let result = replaceField(document.getText(range), e.column, value, e.row.values, {
+            separator: e.separator,
+            quoteMark: this.getOptions().quoteMark
+        });
+        if (result.error === 'unwritable') {
+            return "This value cannot be stored with the current separator and quote mark settings, so nothing was changed.";
+        }
+        if (result.error) {
+            return moved;
+        }
+        let edit = new WorkspaceEdit();
+        edit.replace(this.uri, range, result.text);
+        return this.apply(edit);
     }
 
-    private singleSeparator(sep: string) {
-        let skipFirst = sep.startsWith("[") || sep.startsWith(`\\`);
-        return skipFirst ? sep.slice(1, 2) : sep;
+    private rowRange(row: RowLines): Range {
+        return new Range(row.line, 0, row.line, 0).union(this._document.lineAt(row.line + row.lineCount - 1).range);
+    }
+
+    private async deleteRows(e: any): Promise<string | undefined> {
+        let document = this._document;
+        let rows = <GridRow[]>e.rows;
+        let options = { separator: e.separator, quoteMark: this.getOptions().quoteMark };
+        if (document.lineCount !== e.documentLines ||
+            !rows.every(row => sameRecord(document.getText(this.rowRange(row)), row.values, options))) {
+            return "This file changed since it was displayed, so no rows were deleted. The view has been refreshed.";
+        }
+        // Merge neighboring rows so that the deleted ranges never touch.
+        let blocks: RowLines[] = [];
+        rows.sort((a, b) => a.line - b.line).forEach(row => {
+            let last = blocks[blocks.length - 1];
+            if (last && last.line + last.lineCount === row.line) {
+                last.lineCount += row.lineCount;
+            } else {
+                blocks.push({ line: row.line, lineCount: row.lineCount });
+            }
+        });
+        let edit = new WorkspaceEdit();
+        blocks.forEach(block => {
+            let end = block.line + block.lineCount;
+            if (end < document.lineCount) {
+                edit.delete(this.uri, new Range(block.line, 0, end, 0));
+            } else {
+                // The last line has no line break after it; remove the one before it.
+                let start = block.line > 0 ? document.lineAt(block.line - 1).range.end : document.lineAt(0).range.start;
+                edit.delete(this.uri, new Range(start, document.lineAt(end - 1).range.end));
+            }
+        });
+        return this.apply(edit);
+    }
+
+    private async apply(edit: WorkspaceEdit): Promise<string | undefined> {
+        // The grid already shows this change, so skip the refresh it triggers.
+        this._applying = true;
+        try {
+            return await workspace.applyEdit(edit) ? undefined : "VS Code did not accept the change. The view has been refreshed.";
+        } finally {
+            this._applying = false;
+        }
     }
 
     private endOfLine() {
         return this._document.eol === EndOfLine.CRLF ? "\r\n" : "\n"
     }
 
-    private appendRow(columns: number) {
-        let options = this.getOptions();
-        let sep = options.separator;
-        let empty = this.singleSeparator(sep).repeat(columns - 1);
-        let row = this._document.lineCount - 1;
-        let line = this._document.lineAt(row);
-
-        if (!line.isEmptyOrWhitespace) {
-            this.beginEdit();
-            this._wsEdit.insert(this.uri, line.range.end, this.endOfLine());
-            row++;
-        }
-
-        this._currentRange = new Range(row, 0, row, 0);
-        this._currentRow = empty.split(new RegExp(sep));
-    }
-
-    private beginEdit() {
-        if (!this._wsEdit) {
-            this._wsEdit = new WorkspaceEdit();
-        }
-    }
-
-    private async endEdit(refresh?: boolean) {
-        if (this._wsEdit) {
-            if (this._currentRow) {
-                let sep = this.singleSeparator(this.getOptions().separator);
-                this._wsEdit.replace(this.uri, this._currentRange, this._currentRow.join(sep) + this.endOfLine());
-            }
-            await workspace.applyEdit(this._wsEdit);
-            this._wsEdit = undefined;
-            this._currentRange = undefined;
-            this._currentRow = undefined;
-            if (refresh) {
-                this.refresh();
-            }
-        }
-    }
-
-    public enableEditing(document: TextDocument) {
-        this._document = document;
-        this.webview.onDidReceiveMessage((e) => {
-            if (e.cellEditEnded) {
-                this.beginEdit();
-                this.setCellValue(e.rows, e.col, e.value);
-            }
-            else if (e.rowEditEnded) {
-                this.endEdit();
-            }
-            else if (e.deleteRows) {
-                this.beginEdit();
-                this.deleteRows(e.rows);
-                this.endEdit();
-            }
-            else if (e.separator) {
-                this.separator = e.separator;
-            }
-            else if (e.rowAdded) {
-                this.appendRow(e.count);
-            }
-        }, this, this._disposables);
-    }
-
     refresh(): void {
-        if (this._wsEdit)
+        if (this._applying)
             return;
         let self = this;
         workspace.openTextDocument(this.uri).then(document => {
@@ -241,6 +214,7 @@ export default class CsvDocumentView extends BaseDocumentView {
             <link href="${this.scriptUri}/styles/vscode.css" rel="stylesheet" type="text/css" />
         </head>
         <script src="${this.scriptUri}/ag-grid-community.min.js" type="text/javascript"></script>
+        <script src="${this.scriptUri}/csv-text.js"></script>
         <script src="${this.scriptUri}/csv.js"></script>
         <body style="padding:0px; overflow:hidden" onload="resizeGrid()" onresize="resizeGrid()">
             <div id="flex" class="ag-theme-alpine" style="width:100%;"></div>

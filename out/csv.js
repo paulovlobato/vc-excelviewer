@@ -1,6 +1,9 @@
 var sendMessage;
 var gridApi;
 var sourceData = [];
+// Mirrors the document, so edits can say exactly which lines they mean.
+var documentLines = 0;
+var activeSeparator = null;
 var MAX_UNIQUE = 500;
 
 // Find & highlight state
@@ -332,30 +335,45 @@ function updateFindCount() {
 function initPage() {
     const vscode = acquireVsCodeApi();
     const options = getOptions();
-    const NEWLINES = "__newlines";
     sendMessage = vscode.postMessage;
 
-    function countNewlines(obj) {
-        var count = 0;
-        Object.keys(obj).forEach(function(key) {
-            if (key.startsWith('__')) return;
-            var value = obj[key];
-            if (typeof value === 'string') {
-                count += value.split("\n").length - 1;
-            }
-        });
-        return count;
+    function newlines(value) {
+        return value === null || value === undefined ? 0 : String(value).split('\n').length - 1;
     }
 
-    function getRowRange(dataItem) {
-        var sourceIndex = sourceData.indexOf(dataItem);
-        var rangeStart = sourceIndex;
-        for (var i = 0; i < sourceIndex; i++) {
-            rangeStart += (sourceData[i][NEWLINES] || 0);
+    // Everything the extension needs to be sure it found the right row.
+    function describeRow(row) {
+        var values = [];
+        for (var i = 0; i < row.__fieldCount; i++) values.push(row[indexToBinding(i)]);
+        return { line: row.__line, lineCount: row.__lineCount, values: values };
+    }
+
+    function indexToBinding(n) {
+        return n < 26 ? String.fromCharCode(65 + n)
+            : String.fromCharCode(64 + Math.floor(n / 26)) + String.fromCharCode(65 + n % 26);
+    }
+
+    // Moves the rows below an edited row when its number of lines changed.
+    function shiftRowsAfter(row, delta) {
+        if (delta === 0) return;
+        row.__lineCount += delta;
+        documentLines += delta;
+        for (var i = sourceData.length - 1; i >= 0 && sourceData[i].__line > row.__line; i--) {
+            sourceData[i].__line += delta;
         }
-        var rangeEnd = rangeStart + (dataItem[NEWLINES] || 0) + 1;
-        dataItem[NEWLINES] = countNewlines(dataItem);
-        return { start: rangeStart, end: rangeEnd };
+    }
+
+    function removeRows(rows) {
+        var removed = new Set(rows), lines = 0;
+        sourceData = sourceData.filter(function(row) {
+            if (removed.has(row)) {
+                lines += row.__lineCount;
+                return false;
+            }
+            row.__line -= lines;
+            return true;
+        });
+        documentLines = Math.max(1, documentLines - lines);
     }
 
     function bindingToIndex(binding) {
@@ -448,6 +466,19 @@ function initPage() {
             filter: true,
             resizable: true,
             editable: options.customEditor,
+            // Every CSV value is text; do not let the grid guess and convert.
+            cellDataType: false,
+            // Delete removes the selected rows (see onCellKeyDown). Without this the
+            // grid would clear the focused cell first, as a separate undo step.
+            suppressKeyboardEvent: function(params) {
+                return !params.editing && params.event.key === 'Delete' && gridApi.getSelectedNodes().length > 0;
+            },
+            // A one-line editor would drop the line breaks in a multi-line value.
+            cellEditorSelector: function(params) {
+                return typeof params.value === 'string' && params.value.indexOf('\n') >= 0
+                    ? { component: 'agLargeTextCellEditor', popup: true, params: { maxLength: 1000000 } }
+                    : undefined;
+            },
             minWidth: 40,
             suppressMovable: true,
             cellRenderer: HighlightCellRenderer,
@@ -471,26 +502,38 @@ function initPage() {
         onCellValueChanged: function(params) {
             if (!options.customEditor) return;
             var field = params.column.getColId();
-            var colIdx = bindingToIndex(field);
-            var range = getRowRange(params.data);
+            var row = params.data;
+            // The row was deleted or replaced while its editor was open.
+            if (sourceData.indexOf(row) < 0) return;
             var newVal = params.newValue !== undefined && params.newValue !== null
                 ? String(params.newValue) : '';
-            vscode.postMessage({ cellEditEnded: true, rows: range, col: colIdx, value: newVal });
-            vscode.postMessage({ rowEditEnded: true, cancel: false });
+            var column = bindingToIndex(field), before = describeRow(row);
+            if (column < before.values.length) before.values[column] = params.oldValue;
+            vscode.postMessage({
+                editCell: true, row: before, column: column, value: newVal,
+                separator: activeSeparator, documentLines: documentLines
+            });
+            // Editing past the end of a short row fills in the fields before it.
+            for (; row.__fieldCount <= column; row.__fieldCount++) {
+                var added = indexToBinding(row.__fieldCount);
+                if (row[added] === undefined || row[added] === null) row[added] = '';
+            }
+            shiftRowsAfter(row, newlines(newVal) - newlines(params.oldValue));
             preserveState();
         },
         onCellKeyDown: options.customEditor ? function(params) {
             if (params.event.key !== 'Delete') return;
             if (gridApi.getEditingCells().length > 0) return;
-            var selected = gridApi.getSelectedRows();
+            // Rows hidden by a filter stay selected, but must not be deleted unseen.
+            var selected = gridApi.getSelectedNodes().filter(function(node) { return node.displayed; })
+                .map(function(node) { return node.data; });
             if (selected.length === 0) return;
-            var sourceRows = selected.map(function(data) { return getRowRange(data); });
-            selected.forEach(function(data) {
-                var idx = sourceData.indexOf(data);
-                if (idx >= 0) sourceData.splice(idx, 1);
+            vscode.postMessage({
+                deleteRows: true, rows: selected.map(describeRow),
+                separator: activeSeparator, documentLines: documentLines
             });
-            gridApi.setGridOption('rowData', sourceData.slice());
-            vscode.postMessage({ deleteRows: true, rows: sourceRows });
+            removeRows(selected);
+            gridApi.setGridOption('rowData', sourceData);
             preserveState();
         } : undefined,
         onRowDataUpdated: function() {
@@ -566,43 +609,19 @@ function parseContent(text) {
     var formatUnquoted = options.formatValues === "unquoted";
     var format = options.numberFormat;
 
-    var regexQuote = new RegExp('^' + quote + '([\\S\\s]*)' + quote + '$');
-    var regexDoubleQuote = new RegExp(quote + quote, 'g');
     var regexComment = new RegExp(String.raw`^\s*${comment}|^\s+$`);
-    var regexLines = new RegExp('((' + quote + '(?:[^' + quote + ']|)+' + quote + '|[^' + quote + '\n\r]+)+)', 'g');
-    var regexItems = new RegExp(sep + '(?=(?:[^' + quote + ']*' + quote + '[^' + quote + ']*' + quote + ')*[^' + quote + ']*$)');
 
-    function unquote(cell) {
-        if (cell.text.length > 0) {
-            var match = regexQuote.exec(cell.text);
-            if (match) {
-                cell.quoted = true;
-                return dblquote(match[1]);
-            }
-        }
-        return cell.text;
+    function isComment(line) {
+        return line.length === 0 || regexComment.test(line);
     }
 
-    function dblquote(text) {
-        return text.length > 1 ? text.replace(regexDoubleQuote, quote) : text;
-    }
-
-    function isComment(text) {
-        return !skip ? false : ((text.length > 0) ? regexComment.exec(text) : true);
-    }
-
-    function isSep(text) {
-        var line = text.replace(/ /g, "");
-        var left = line.slice(0, 4).toLowerCase();
-        var result = (left === "sep=");
-        if (result && line.length == 5) {
-            var escapes = '+*?^$\\.[]{}()|/';
-            var char = line.slice(4);
-            sep = (escapes.indexOf(char) >= 0) ? '\\'.concat(char) : char;
-            regexItems = new RegExp(sep + '(?=(?:[^' + quote + ']*' + quote + '[^' + quote + ']*' + quote + ')*[^' + quote + ']*$)');
-            sendMessage({ separator: sep });
-        }
-        return result;
+    // Excel's "sep=;" first line names the separator. Returns it, or null.
+    function readSep(line) {
+        var text = line.replace(/ /g, "");
+        if (text.slice(0, 4).toLowerCase() !== "sep=") return null;
+        if (text.length !== 5) return sep;
+        var char = text.slice(4);
+        return ('+*?^$\\.[]{}()|/'.indexOf(char) >= 0) ? '\\'.concat(char) : char;
     }
 
     function getBinding(n) {
@@ -616,46 +635,41 @@ function parseContent(text) {
     }
 
     var data = [], headers = [], bindings = [];
-    var lines = text ? text.split(/\r?\n/) : null;
-    if (!lines) return { data: data, bindings: bindings };
-    var firstLine = hasHeaders;
+    if (!text) return { data: data, bindings: bindings, separator: sep, lines: 1 };
+    var records = CsvText.parse(text, {
+        separator: sep,
+        quoteMark: quote,
+        skipLine: skip ? isComment : null,
+        onFirstLine: function(line) {
+            var named = readSep(line);
+            if (named) sep = named;
+            return named;
+        }
+    });
     var maxLength = 0;
+    var firstRecord = hasHeaders;
 
-    for (var i = 0; i < lines.length; i++) {
-        var line = lines[i].replace("\r", "");
-        if (i == 0 && isSep(line)) {
-            continue;
+    records.forEach(function(record, r) {
+        var fields = record.fields;
+        if (fields.length > maxLength) maxLength = fields.length;
+        if (firstRecord) {
+            headers = fields.map(function(field) { return field.text; });
+            firstRecord = false;
+            return;
         }
-        if (!isComment(line)) {
-            var items = line.split(regexItems);
-            if (items.length > maxLength) {
-                maxLength = items.length;
+        // The empty text after the final line break is not a row.
+        if (r === records.length - 1 && fields.length === 1 && fields[0].raw === '') return;
+        var obj = { __line: record.line, __lineCount: record.lineCount, __fieldCount: fields.length };
+        fields.forEach(function(field, j) {
+            var value = field.text;
+            if (formatAlways || (formatUnquoted && !field.quoted)) {
+                var num = value.length && value.indexOf('\n') < 0 ? Number(value) : NaN;
+                if (isFinite(num)) value = num;
             }
-            if (firstLine) {
-                for (var j = 0; j < items.length; j++) {
-                    var cell = { text: items[j] };
-                    headers.push(unquote(cell));
-                }
-                firstLine = false;
-            } else {
-                var obj = {};
-                obj["__newlines"] = line.split("\n").length - 1;
-                for (var j = 0; j < items.length; j++) {
-                    var cell = { text: items[j], quoted: false };
-                    var value = unquote(cell);
-                    if (formatAlways || (formatUnquoted && !cell.quoted)) {
-                        var num = value.length ? Number(value) : NaN;
-                        obj[getBinding(j)] = isNaN(num) ? value : num;
-                    } else {
-                        obj[getBinding(j)] = value;
-                    }
-                }
-                if (line.length > 0 || (i < lines.length - 1)) {
-                    data.push(obj);
-                }
-            }
-        }
-    }
+            obj[getBinding(j)] = value;
+        });
+        data.push(obj);
+    });
 
     for (var i = 0; i < maxLength; i++) {
         var key = getBinding(i);
@@ -667,7 +681,7 @@ function parseContent(text) {
         });
     }
 
-    return { data: data, bindings: bindings };
+    return { data: data, bindings: bindings, separator: sep, lines: text.split('\n').length };
 }
 
 function initStatusBar() {
@@ -826,7 +840,9 @@ function copyRowsToClipboard() {
     var lines = rows.map(function(row) {
         return cols.map(function(col) {
             var v = row[col.getColId()];
-            return v !== null && v !== undefined ? String(v) : '';
+            var text = v !== null && v !== undefined ? String(v) : '';
+            // Spreadsheets need quotes to keep a tab or line break inside one cell.
+            return /[\t\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
         }).join('\t');
     });
 
@@ -848,8 +864,16 @@ function handleEvents() {
     window.addEventListener("message", function(event) {
         if (event.data.refresh) {
             clearTimeout(_hideTimer);
+            // Rows are about to be replaced. Close an open editor without saving:
+            // its row may no longer be where it was.
+            if (gridApi && gridApi.getEditingCells().length > 0) {
+                gridApi.stopEditing(true);
+                sendMessage({ error: "This file changed while you were editing a cell, so that edit was not saved." });
+            }
             var content = parseContent(event.data.content);
             sourceData = content.data;
+            documentLines = content.lines;
+            activeSeparator = content.separator;
 
             var colDefs = [];
             // Re-add line number column if needed

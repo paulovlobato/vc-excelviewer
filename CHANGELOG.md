@@ -6,6 +6,13 @@
   Excel file and saving replaced every formula in the workbook with its last
   value and removed cell formatting. If you edited and saved an Excel file with
   one of those versions, please check it against a backup or an earlier version.
+- Editing a CSV cell to contain a quote, such as `5" pipe, steel`, no longer
+  writes a broken row. Quotes are escaped as the CSV format requires.
+- Quoted CSV values that span several lines are shown and edited as one cell
+  instead of being split into separate rows.
+- CSV edits and row deletions stay on the right line in files with comments or a
+  multi-line header, and are refused if the file changed in the meantime.
+- Pressing Delete no longer removes selected CSV rows that a filter is hiding.
 - Excel dates are shown as dates instead of serial numbers such as 46023.
 - Excel error values such as `#N/A` are shown instead of an empty cell.
 - Damaged and password-protected workbooks show a message instead of a blank view.
