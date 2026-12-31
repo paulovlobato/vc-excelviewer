@@ -157,6 +157,12 @@ export default abstract class BaseDocumentView {
         this.refresh();
     }
     
+    // Options include text from the file, such as saved filter values, so "<" is
+    // escaped to keep that text from ending the script it is embedded in.
+    protected embedJson(value: any): string {
+        return JSON.stringify(value).replace(/</g, "\\u003c");
+    }
+
     abstract get viewType(): string;
     abstract getHtml(ignoreState?: boolean): string;
     abstract refresh(): void;

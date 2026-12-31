@@ -213,7 +213,7 @@ export default class CsvDocumentView extends BaseDocumentView {
                 return ${ignoreState};
             }
             function getOptions() {
-                return ${JSON.stringify(this.getOptions())};
+                return ${this.embedJson(this.getOptions())};
             }
             resizeGrid();   // set container height BEFORE AG Grid initializes
             handleEvents();

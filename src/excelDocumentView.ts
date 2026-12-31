@@ -70,7 +70,7 @@ export default class ExcelDocumentView extends BaseDocumentView {
                 return ${ignoreState};
             }
             function getOptions() {
-                return ${JSON.stringify(this.getOptions())};
+                return ${this.embedJson(this.getOptions())};
             }
             resizeSheet();  // set container height BEFORE AG Grid initializes
             handleEvents();
