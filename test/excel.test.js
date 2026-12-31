@@ -12,8 +12,8 @@ function workbook(cells, date1904) {
 
 // Opens a file the way VS Code does and returns the grid plus sent messages.
 function open(bytes) {
-    const listeners = [], messages = [], grids = [];
-    const element = () => ({ style: {}, addEventListener() {}, appendChild() {}, offsetHeight: 32 });
+    const listeners = [], messages = [], grids = [], shown = [];
+    const element = () => ({ style: {}, addEventListener() {}, appendChild(child) { shown.push(child.textContent); }, offsetHeight: 32 });
     const ctx = loadWebviewScript('excel.js', {
         XLSX,
         document: { getElementById: element, createElement: element },
@@ -26,7 +26,7 @@ function open(bytes) {
     ctx.initPage();
     const send = data => listeners.forEach(fn => fn({ data }));
     send({ refresh: true, content: bytes });
-    return { grid: grids[grids.length - 1], messages, send };
+    return { grid: grids[grids.length - 1], messages, send, shown };
 }
 
 describe('Excel viewer', function() {
@@ -46,6 +46,24 @@ describe('Excel viewer', function() {
     function firstCell(cell, date1904) {
         return open(workbook({ A1: cell }, date1904)).grid.rowData[0].A;
     }
+
+    test('error values are visible', function() {
+        expect(firstCell({ t: 'e', v: 42, w: '#N/A' })).toBe('#N/A');
+    });
+
+    test('a damaged file shows a message', function() {
+        const { grid, shown } = open(Buffer.from('PK\x03\x04garbage'.repeat(30), 'latin1'));
+        expect(grid).toBeUndefined();
+        expect(shown.join()).toContain('could not be read');
+    });
+
+    test('a password-protected file says so', function() {
+        const cfb = XLSX.CFB.utils.cfb_new();
+        XLSX.CFB.utils.cfb_add(cfb, '/EncryptedPackage', Buffer.alloc(64));
+        XLSX.CFB.utils.cfb_add(cfb, '/EncryptionInfo', Buffer.from([4, 0, 4, 0, 64, 0, 0, 0]));
+        const { shown } = open(XLSX.CFB.write(cfb, { type: 'buffer' }));
+        expect(shown.join()).toContain('password-protected');
+    });
 
     test('dates are shown as dates', function() {
         expect(firstCell({ t: 'n', v: 46023, z: 'm/d/yy' })).toBe('2026-01-01');

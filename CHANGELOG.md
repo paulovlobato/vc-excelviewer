@@ -7,6 +7,8 @@
   value and removed cell formatting. If you edited and saved an Excel file with
   one of those versions, please check it against a backup or an earlier version.
 - Excel dates are shown as dates instead of serial numbers such as 46023.
+- Excel error values such as `#N/A` are shown instead of an empty cell.
+- Damaged and password-protected workbooks show a message instead of a blank view.
 - Text in Excel cells can be selected and copied.
 - Fixed copying a single selected cell in the CSV viewer.
 - Excluded development-only files from the VSIX package.
