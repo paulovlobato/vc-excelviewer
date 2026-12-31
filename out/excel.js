@@ -141,7 +141,7 @@ function loadSheet(index) {
 
     updateTabs();
     setTimeout(function() {
-        if (result.colDefs.length > 0) {
+        if (gridApi && result.colDefs.length > 0) {
             gridApi.autoSizeAllColumns();
             capColumnWidths(gridApi, getOptions().maxColumnWidth);
         }
@@ -187,12 +187,6 @@ function initPage() {
     sendMessage = vsCodeApi.postMessage.bind(vsCodeApi);
 
     vsCodeApi.postMessage({ refresh: true });
-
-    var container = document.getElementById('sheet');
-    container.addEventListener('contextmenu', function(e) {
-        e.preventDefault();
-        e.stopPropagation();
-    }, true);
 }
 
 function resizeSheet() {
@@ -226,6 +220,8 @@ function showReadError(error) {
     var container = document.getElementById('sheet');
     container.textContent = '';
     container.appendChild(message);
+    var tabs = document.getElementById('sheet-tabs');
+    if (tabs) tabs.textContent = '';
 }
 
 function handleEvents() {
