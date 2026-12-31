@@ -47,7 +47,8 @@ function formatDateCell(cell, date1904) {
     var value = Math.round(cell.v * 86400) / 86400;
     // Past 9999-12-31, the last date Excel has. Keep the number visible.
     if (value >= (date1904 ? MAX_DATE - 1462 : MAX_DATE)) return cell.v;
-    var format = cell.z.replace(/"[^"]*"|\\./g, '');
+    // Ignore quoted text, escapes, and brackets such as [Red] or [$-de-DE].
+    var format = cell.z.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, '');
     var timeOnly = /[hs]/i.test(format) && !/[yd]|mmm/i.test(format);
     if (timeOnly) return XLSX.SSF.format('hh:mm:ss', value - Math.floor(value), opts);
     return XLSX.SSF.format(value === Math.floor(value) ? 'yyyy-mm-dd' : 'yyyy-mm-dd hh:mm:ss', value, opts);

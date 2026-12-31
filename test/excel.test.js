@@ -89,6 +89,8 @@ describe('Excel viewer', function() {
     test('date edge cases', function() {
         expect(firstCell({ t: 'n', v: 46023.38194097222, z: 'yyyy-mm-dd hh:mm' })).toBe('2026-01-01 09:10:00');
         expect(firstCell({ t: 'n', v: 1.5, z: 'h:mm' })).toBe('12:00:00');
+        expect(firstCell({ t: 'n', v: 0.5, z: '[$-de-DE]h:mm' })).toBe('12:00:00');
+        expect(firstCell({ t: 'n', v: 0.5, z: '[Red]h:mm' })).toBe('12:00:00');
         expect(firstCell({ t: 'n', v: 46023, z: 'mmm' })).toBe('2026-01-01');
         expect(firstCell({ t: 'n', v: 3000000, z: 'yyyy-mm-dd' })).toBe(3000000);
         expect(firstCell({ t: 'n', v: 2958465, z: 'yyyy-mm-dd' })).toBe('9999-12-31');
