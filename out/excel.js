@@ -3,6 +3,7 @@ var gridApi;
 var vsCodeApi;          // single instance — acquireVsCodeApi() can only be called once
 var workbook = null;
 var currentSheetIndex = 0;
+var MAX_DATE = 2958466;
 
 function capColumnWidths(api, maxColumnWidth) {
     var maxW = maxColumnWidth != null ? maxColumnWidth : 300;
@@ -42,9 +43,14 @@ function formatDateCell(cell, date1904) {
     var opts = { date1904: date1904 };
     // Elapsed-time formats such as [h]:mm are durations, not points in time.
     if (/\[(h+|m+|s+)\]/i.test(cell.z)) return cell.w !== undefined ? cell.w : XLSX.SSF.format(cell.z, cell.v, opts);
-    var hasTime = Math.abs(cell.v - Math.floor(cell.v)) > 1e-9;
-    if (cell.v < 1 && !/[yd]/i.test(cell.z)) return XLSX.SSF.format('hh:mm:ss', cell.v, opts);
-    return XLSX.SSF.format(hasTime ? 'yyyy-mm-dd hh:mm:ss' : 'yyyy-mm-dd', cell.v, opts);
+    // Whole seconds only: the formatter shows 09:09:59.7 as 09:09:00.
+    var value = Math.round(cell.v * 86400) / 86400;
+    // Past 9999-12-31, the last date Excel has. Keep the number visible.
+    if (value >= (date1904 ? MAX_DATE - 1462 : MAX_DATE)) return cell.v;
+    var format = cell.z.replace(/"[^"]*"|\\./g, '');
+    var timeOnly = /[hs]/i.test(format) && !/[yd]|mmm/i.test(format);
+    if (timeOnly) return XLSX.SSF.format('hh:mm:ss', value - Math.floor(value), opts);
+    return XLSX.SSF.format(value === Math.floor(value) ? 'yyyy-mm-dd' : 'yyyy-mm-dd hh:mm:ss', value, opts);
 }
 
 function sheetToRows(ws, date1904) {
