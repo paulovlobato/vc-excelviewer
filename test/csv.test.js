@@ -80,7 +80,16 @@ describe('writing a CSV cell', function() {
         expect(write('1,abc\n2,def', 1, 'x', 'abc').error).toBe('moved');
     });
     test('refuses a value that cannot be stored without quotes', function() {
-        expect(write('1,abc', 1, 'x,y', 'abc', { separator: ',', quoteMark: '' }).error).toBe('unquotable');
+        expect(write('1,abc', 1, 'x,y', 'abc', { separator: ',', quoteMark: '' }).error).toBe('unwritable');
+    });
+
+    test('refuses when the separator pattern has no single written form', function() {
+        expect(write('1', 1, 'x', undefined, { separator: '\\s+', quoteMark: '"' }).error).toBe('unwritable');
+        expect(write('1', 1, 'x', undefined, { separator: '\\|\\|', quoteMark: '"' }).error).toBe('unwritable');
+    });
+    test('missing fields reuse the separator the row already has', function() {
+        expect(write('1||2', 2, 'x', undefined, { separator: '\\|\\|', quoteMark: '"' }).text).toBe('1||2||x');
+        expect(write('1;2', 2, 'x', undefined, { separator: '[,;]', quoteMark: '"' }).text).toBe('1;2;x');
     });
 
     test('random edits always read back exactly and leave neighbors alone', function() {

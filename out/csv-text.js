@@ -143,7 +143,7 @@
     }
 
     // Turns a value into field text, quoting it only when needed.
-    // Returns null if it cannot be stored because quoting is turned off.
+    // Returns null if it needs quotes but quoting is turned off.
     function encode(value, matcher, quote, forceQuote) {
         var special = /[\r\n]/.test(value) || hasSeparator(value, matcher);
         if (!quote) return special ? null : value;
@@ -162,11 +162,26 @@
         var field = result.fields[column], raw = field ? record.slice(field.start, field.end) : '';
         if (!sameValue(unquote(raw, quote), expected)) return { error: 'moved' };
         var encoded = encode(value, matcher, quote, isQuoted(raw, quote));
-        if (encoded === null) return { error: 'unquotable' };
-        if (field) return { text: record.slice(0, field.start) + encoded + record.slice(field.end) };
-        // The row was shorter than the header: add the missing empty fields.
-        var separator = singleSeparator(options.separator);
-        return { text: record + separator.repeat(column - result.fields.length + 1) + encoded };
+        if (encoded === null) return { error: 'unwritable' };
+        var text;
+        if (field) {
+            text = record.slice(0, field.start) + encoded + record.slice(field.end);
+        } else {
+            // The row was shorter than the header: add the missing empty fields,
+            // using the separator the row already uses if there is one.
+            var first = result.fields[0], second = result.fields[1];
+            var separator = second ? record.slice(first.end, second.start) : singleSeparator(options.separator);
+            text = record + separator.repeat(column - result.fields.length + 1) + encoded;
+        }
+        // Read the result back. If it would not show what was typed, for example
+        // because the separator is a pattern with no single written form, write nothing.
+        var check = readRecord(text, 0, matcher, quote, {}), written = check.fields[column];
+        if (check.end !== text.length || !written ||
+            check.fields.length !== Math.max(result.fields.length, column + 1) ||
+            unquote(text.slice(written.start, written.end), quote) !== value) {
+            return { error: 'unwritable' };
+        }
+        return { text: text };
     }
 
     function sameValue(text, expected) {

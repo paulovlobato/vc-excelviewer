@@ -122,8 +122,8 @@ export default class CsvDocumentView extends BaseDocumentView {
             separator: e.separator,
             quoteMark: this.getOptions().quoteMark
         });
-        if (result.error === 'unquotable') {
-            return "This value contains a separator or line break, which cannot be stored while the quote mark setting is empty.";
+        if (result.error === 'unwritable') {
+            return "This value cannot be stored with the current separator and quote mark settings, so nothing was changed.";
         }
         if (result.error) {
             return moved;
