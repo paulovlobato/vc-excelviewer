@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Excel files are now read-only.** In 1.0.0 to 1.9.0, editing a cell in an
+  Excel file and saving replaced every formula in the workbook with its last
+  value and removed cell formatting. If you edited and saved an Excel file with
+  one of those versions, please check it against a backup or an earlier version.
+- Excel dates are shown as dates instead of serial numbers such as 46023.
+- Text in Excel cells can be selected and copied.
 - Fixed copying a single selected cell in the CSV viewer.
 - Excluded development-only files from the VSIX package.
 

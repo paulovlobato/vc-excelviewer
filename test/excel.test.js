@@ -1,0 +1,70 @@
+import { test, expect, describe } from "bun:test";
+import { loadWebviewScript } from "./webview";
+const XLSX = require('../out/xlsx.full.min.js');
+
+function workbook(cells, date1904) {
+    const ws = {};
+    Object.keys(cells).forEach(function(ref) { ws[ref] = cells[ref]; });
+    ws['!ref'] = 'A1:Z' + Math.max(...Object.keys(cells).map(ref => parseInt(ref.slice(1))));
+    const wb = { SheetNames: ['Data'], Sheets: { Data: ws }, Workbook: { WBProps: { date1904: !!date1904 } } };
+    return XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+}
+
+// Opens a file the way VS Code does and returns the grid plus sent messages.
+function open(bytes) {
+    const listeners = [], messages = [], grids = [];
+    const element = () => ({ style: {}, addEventListener() {}, appendChild() {}, offsetHeight: 32 });
+    const ctx = loadWebviewScript('excel.js', {
+        XLSX,
+        document: { getElementById: element, createElement: element },
+        window: { addEventListener: (_, fn) => listeners.push(fn), innerHeight: 600 },
+        getOptions: () => ({ uri: 'file:///a.xlsx', previewUri: 'file:///a.xlsx', state: null, maxColumnWidth: 300 }),
+        acquireVsCodeApi: () => ({ postMessage: m => messages.push(m), getState: () => null, setState() {} }),
+        agGrid: { createGrid: (_, o) => { grids.push(o); return { destroy() {}, autoSizeAllColumns() {}, getColumns: () => [] }; } }
+    });
+    ctx.handleEvents();
+    ctx.initPage();
+    const send = data => listeners.forEach(fn => fn({ data }));
+    send({ refresh: true, content: bytes });
+    return { grid: grids[grids.length - 1], messages, send };
+}
+
+describe('Excel viewer', function() {
+    test('cells cannot be edited', function() {
+        const { grid } = open(workbook({ A1: { t: 'n', v: 1 } }));
+        expect(grid.defaultColDef.editable).toBe(false);
+        expect(grid.columnDefs.some(c => c.editable)).toBe(false);
+    });
+
+    test('never hands workbook bytes back to be saved', function() {
+        const { messages, send } = open(workbook({ A1: { t: 'n', v: 1 } }));
+        const before = messages.length;
+        send({ type: 'getData', requestId: 1 });
+        expect(messages.length).toBe(before);
+    });
+
+    function firstCell(cell, date1904) {
+        return open(workbook({ A1: cell }, date1904)).grid.rowData[0].A;
+    }
+
+    test('dates are shown as dates', function() {
+        expect(firstCell({ t: 'n', v: 46023, z: 'm/d/yy' })).toBe('2026-01-01');
+        expect(firstCell({ t: 'n', v: 46023, z: 'dd/mm/yyyy' })).toBe('2026-01-01');
+    });
+
+    test('times, date-times and durations are readable', function() {
+        expect(firstCell({ t: 'n', v: 46023.5, z: 'yyyy-mm-dd hh:mm' })).toBe('2026-01-01 12:00:00');
+        expect(firstCell({ t: 'n', v: 0.25, z: 'hh:mm' })).toBe('06:00:00');
+        expect(firstCell({ t: 'n', v: 1.5, z: '[h]:mm' })).toBe('36:00');
+    });
+
+    test('workbooks using the 1904 date system are not four years off', function() {
+        expect(firstCell({ t: 'n', v: 46023 - 1462, z: 'yyyy-mm-dd' }, true)).toBe('2026-01-01');
+    });
+
+    test('ordinary numbers and currency stay numbers', function() {
+        expect(firstCell({ t: 'n', v: 46023 })).toBe(46023);
+        expect(firstCell({ t: 'n', v: 10.5, z: '0.00' })).toBe(10.5);
+        expect(firstCell({ t: 'n', v: 10.5, z: '[Red]"$"0.00' })).toBe(10.5);
+    });
+});

@@ -272,7 +272,7 @@
             },
             {
                 "viewType": "csv-excel-viewer-excel-editor",
-                "displayName": "Excel Editor",
+                "displayName": "Excel Viewer",
                 "priority": "default",
                 "selector": [
                     {
