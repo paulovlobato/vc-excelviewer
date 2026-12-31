@@ -468,6 +468,11 @@ function initPage() {
             editable: options.customEditor,
             // Every CSV value is text; do not let the grid guess and convert.
             cellDataType: false,
+            // Delete removes the selected rows (see onCellKeyDown). Without this the
+            // grid would clear the focused cell first, as a separate undo step.
+            suppressKeyboardEvent: function(params) {
+                return !params.editing && params.event.key === 'Delete' && gridApi.getSelectedNodes().length > 0;
+            },
             // A one-line editor would drop the line breaks in a multi-line value.
             cellEditorSelector: function(params) {
                 return typeof params.value === 'string' && params.value.indexOf('\n') >= 0

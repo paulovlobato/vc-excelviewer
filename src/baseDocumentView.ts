@@ -60,7 +60,9 @@ export default abstract class BaseDocumentView {
         }, this, this._disposables);
 
         workspace.onDidChangeTextDocument((e) => {
-			if (!this._disposed && e.document.uri.toString() === this.uri.toString()) {
+			// This also fires, with no changes, when a file is saved or marked as
+			// edited. Refreshing then would close a cell the user is typing in.
+			if (!this._disposed && e.contentChanges.length > 0 && e.document.uri.toString() === this.uri.toString()) {
 				this.refresh();
 			}
 		}, this, this._disposables);

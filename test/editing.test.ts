@@ -64,7 +64,7 @@ async function open(text: string, settings = {}) {
         options.onCellValueChanged({ column: { getColId: () => col }, data: row, newValue: value, oldValue });
     };
     return {
-        document, settle, grid, page,
+        document, settle, grid, page, columnDefaults: options.defaultColDef,
         text: () => document.getText(),
         edit: (row: any, col: string, value: string) => commit(row, col, value)(),
         type: (row: any, col: string, value: string) => { grid.editing = commit(row, col, value); },
@@ -103,6 +103,28 @@ describe('editing a CSV document', function() {
         await e.settle();
         expect(e.text()).toBe('id,done\n0,no\n1,no\n2,no\n3,no\n');
         expect(host.messages.join()).toContain('edit was not saved');
+    });
+
+    test('saving keeps an open editor and what was typed', async function() {
+        const e = await open('id,v\n1,a\n2,b\n');
+        e.type(e.grid.rows[1], 'B', 'typed');
+        host.save();
+        await e.settle();
+        expect(e.grid.editing).not.toBeNull();
+        e.grid.editing();
+        await e.settle();
+        expect(e.text()).toBe('id,v\n1,a\n2,typed\n');
+        expect(host.messages).toEqual([]);
+    });
+
+    test('Delete on a selected row does not also clear the focused cell', async function() {
+        const e = await open('id,v\n1,a\n');
+        const suppressed = (key: string, editing = false) => e.columnDefaults.suppressKeyboardEvent({ editing, event: { key } });
+        expect(suppressed('Delete')).toBe(false);
+        e.grid.selected = [e.grid.rows[0]];
+        expect(suppressed('Delete')).toBe(true);
+        expect(suppressed('Delete', true)).toBe(false);
+        expect(suppressed('x')).toBe(false);
     });
 
     test('an edit or deletion is refused if the row is not the one shown', async function() {

@@ -72,7 +72,11 @@ export const host = {
     // Another editor or program changes the file.
     change(text: string) {
         host.document.lines = text.split(/\r\n|\r|\n/);
-        host.listeners.slice().forEach(fn => fn({ document: host.document }));
+        host.listeners.slice().forEach(fn => fn({ document: host.document, contentChanges: [{}] }));
+    },
+    // VS Code reports a save as a change event without any changes.
+    save() {
+        host.listeners.slice().forEach(fn => fn({ document: host.document, contentChanges: [] }));
     }
 };
 
@@ -88,7 +92,7 @@ mock.module('vscode', () => ({
         applyEdit: async (edit: WorkspaceEdit) => {
             await Promise.resolve();
             host.document.apply(edit.edits);
-            host.listeners.slice().forEach(fn => fn({ document: host.document }));
+            host.listeners.slice().forEach(fn => fn({ document: host.document, contentChanges: [{}] }));
             return true;
         }
     }

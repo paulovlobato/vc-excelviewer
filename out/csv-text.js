@@ -174,12 +174,10 @@
         }
         // Read the result back. If it would not show what was typed, for example
         // because the separator is a pattern with no single written form, write nothing.
-        var check = readRecord(text, 0, matcher, quote, {}), written = check.fields[column];
-        if (check.end !== text.length || !written ||
-            check.fields.length !== Math.max(result.fields.length, column + 1) ||
-            unquote(text.slice(written.start, written.end), quote) !== value) {
-            return { error: 'unwritable' };
-        }
+        var shown = expected.slice();
+        while (shown.length < column) shown.push('');
+        shown[column] = value;
+        if (!sameFields(text, readRecord(text, 0, matcher, quote, {}), shown, quote)) return { error: 'unwritable' };
         return { text: text };
     }
 
