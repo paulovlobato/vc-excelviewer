@@ -54,7 +54,9 @@ function sheetToRows(ws, date1904) {
     aoa.forEach(function(row, r) {
         for (var c = 0; c < row.length; c++) {
             var cell = ws[XLSX.utils.encode_cell({ r: start.r + r, c: start.c + c })];
-            if (cell && cell.t === 'n' && typeof cell.z === 'string' && cell.v >= 0 && XLSX.SSF.is_date(cell.z)) {
+            if (cell && cell.t === 'e') {
+                row[c] = cell.w || XLSX.utils.format_cell(cell);
+            } else if (cell && cell.t === 'n' && typeof cell.z === 'string' && cell.v >= 0 && XLSX.SSF.is_date(cell.z)) {
                 row[c] = formatDateCell(cell, date1904);
             }
         }
@@ -115,6 +117,7 @@ function loadSheet(index) {
     }
 
     var container = document.getElementById('sheet');
+    container.textContent = '';
     gridApi = agGrid.createGrid(container, {
         columnDefs: result.colDefs,
         rowData: result.rowData,
@@ -205,12 +208,37 @@ function resizeSheet() {
     }
 }
 
+// Damaged and password-protected files cannot be read. Say so instead of
+// leaving the view blank.
+function showReadError(error) {
+    workbook = null;
+    if (gridApi) {
+        gridApi.destroy();
+        gridApi = null;
+    }
+    var locked = /password|ECMA-376 Encrypted/i.test(String(error && error.message));
+    var message = document.createElement('p');
+    message.id = 'read-error';
+    message.style.padding = '16px';
+    message.textContent = locked
+        ? 'This workbook is password-protected. Remove the password in Excel to view it here.'
+        : 'This file could not be read as an Excel workbook. It may be damaged. Nothing in the file was changed.';
+    var container = document.getElementById('sheet');
+    container.textContent = '';
+    container.appendChild(message);
+}
+
 function handleEvents() {
     window.addEventListener("message", function(event) {
         // vsCodeApi is set by initPage() which runs before any messages arrive
         if (event.data.refresh) {
             var data = event.data.content.data || event.data.content;
-            workbook = XLSX.read(new Uint8Array(data), { type: 'array', cellFormula: false, cellHTML: false, cellNF: true });
+            try {
+                workbook = XLSX.read(new Uint8Array(data), { type: 'array', cellFormula: false, cellHTML: false, cellNF: true });
+            } catch (e) {
+                showReadError(e);
+                return;
+            }
             currentSheetIndex = 0;
 
             var json = vsCodeApi.getState() || getOptions().state;

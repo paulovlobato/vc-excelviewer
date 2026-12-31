@@ -13,6 +13,8 @@
 - CSV edits and row deletions stay on the right line in files with comments or a
   multi-line header, and are refused if the file changed in the meantime.
 - Excel dates are shown as dates instead of serial numbers such as 46023.
+- Excel error values such as `#N/A` are shown instead of an empty cell.
+- Damaged and password-protected workbooks show a message instead of a blank view.
 - Text in Excel cells can be selected and copied.
 - Fixed copying a single selected cell in the CSV viewer.
 - Excluded development-only files from the VSIX package.
